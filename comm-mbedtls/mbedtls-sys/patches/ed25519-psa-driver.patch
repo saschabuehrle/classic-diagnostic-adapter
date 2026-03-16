@@ -1,23 +1,4 @@
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/library/ssl_client.c b/mbedtls-4.0.0/library/ssl_client.c
---- a/mbedtls-4.0.0/library/ssl_client.c	2025-10-14 18:14:11
-+++ b/mbedtls-4.0.0/library/ssl_client.c	2026-02-26 21:18:02
-@@ -660,6 +660,15 @@
-             return ret;
-         }
-         p += output_len;
-+
-+#if defined(MBEDTLS_SSL_RECORD_SIZE_LIMIT)
-+        /* RFC 8449 record_size_limit extension for TLS 1.2 */
-+        MBEDTLS_SSL_CHK_BUF_PTR(p, end, 6);
-+        MBEDTLS_PUT_UINT16_BE(MBEDTLS_TLS_EXT_RECORD_SIZE_LIMIT, p, 0);
-+        MBEDTLS_PUT_UINT16_BE(2, p, 2);
-+        MBEDTLS_PUT_UINT16_BE(MBEDTLS_SSL_IN_CONTENT_LEN, p, 4);
-+        p += 6;
-+#endif /* MBEDTLS_SSL_RECORD_SIZE_LIMIT */
-     }
- #endif /* MBEDTLS_SSL_PROTO_TLS1_2 */
- 
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/library/ssl_misc.h b/mbedtls-4.0.0/library/ssl_misc.h
+diff --color -ruN a/mbedtls-4.0.0/library/ssl_misc.h b/mbedtls-4.0.0/library/ssl_misc.h
 --- a/mbedtls-4.0.0/library/ssl_misc.h	2025-10-14 18:14:11
 +++ b/mbedtls-4.0.0/library/ssl_misc.h	2026-02-26 21:13:09
 @@ -2371,6 +2371,12 @@
@@ -64,10 +45,10 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
      /* High byte is hash */
      unsigned char hash = MBEDTLS_BYTE_1(sig_alg);
      unsigned char sig = MBEDTLS_BYTE_0(sig_alg);
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/library/ssl_tls12_client.c b/mbedtls-4.0.0/library/ssl_tls12_client.c
+diff --color -ruN a/mbedtls-4.0.0/library/ssl_tls12_client.c b/mbedtls-4.0.0/library/ssl_tls12_client.c
 --- a/mbedtls-4.0.0/library/ssl_tls12_client.c	2025-10-14 18:14:11
 +++ b/mbedtls-4.0.0/library/ssl_tls12_client.c	2026-02-26 21:30:29
-@@ -1968,7 +1968,65 @@
+@@ -1995,7 +1995,65 @@
              if (ret != 0) {
                  return ret;
              }
@@ -134,18 +115,18 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
              MBEDTLS_SSL_DEBUG_MSG(1, ("should never happen"));
              return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
          }
-@@ -2002,6 +2060,10 @@
- #endif /* MBEDTLS_X509_RSASSA_PSS_SUPPORT */
+@@ -2030,6 +2088,10 @@
          ret = mbedtls_pk_verify_restartable(peer_pk,
                                              md_alg, hash, hashlen, p, sig_len, rs_ctx);
-+
+ 
 +#if defined(PSA_WANT_ECC_TWISTED_EDWARDS_255)
 +        ske_ed25519_done:
 +#endif
- 
++
          if (ret != 0) {
              int send_alert_msg = 1;
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/library/x509_crt.c b/mbedtls-4.0.0/library/x509_crt.c
+ #if defined(MBEDTLS_SSL_ECP_RESTARTABLE_ENABLED)
+diff --color -ruN a/mbedtls-4.0.0/library/x509_crt.c b/mbedtls-4.0.0/library/x509_crt.c
 --- a/mbedtls-4.0.0/library/x509_crt.c	2025-10-14 18:14:11
 +++ b/mbedtls-4.0.0/library/x509_crt.c	2026-02-26 21:13:09
 @@ -2110,6 +2110,43 @@
@@ -192,7 +173,7 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
      status = psa_hash_compute(hash_alg,
                                child->tbs.p,
                                child->tbs.len,
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/library/x509_oid.c b/mbedtls-4.0.0/library/x509_oid.c
+diff --color -ruN a/mbedtls-4.0.0/library/x509_oid.c b/mbedtls-4.0.0/library/x509_oid.c
 --- a/mbedtls-4.0.0/library/x509_oid.c	2025-10-14 18:14:11
 +++ b/mbedtls-4.0.0/library/x509_oid.c	2026-02-26 21:13:09
 @@ -472,6 +472,12 @@
@@ -208,7 +189,7 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
      {
          NULL_OID_DESCRIPTOR,
          MBEDTLS_MD_NONE, MBEDTLS_PK_SIGALG_NONE,
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto.c b/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto.c
+diff --color -ruN a/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto.c b/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto.c
 --- a/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto.c	2025-10-11 22:43:44
 +++ b/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto.c	2026-02-26 21:13:09
 @@ -2899,7 +2899,12 @@
@@ -225,19 +206,7 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
      }
      if (hash_alg == PSA_ALG_ANY_HASH) {
          return PSA_ERROR_INVALID_ARGUMENT;
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto_core_common.h b/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto_core_common.h
---- a/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto_core_common.h	2025-10-01 17:21:30
-+++ b/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto_core_common.h	2026-02-26 21:13:09
-@@ -11,6 +11,8 @@
- #ifndef PSA_CRYPTO_CORE_COMMON_H
- #define PSA_CRYPTO_CORE_COMMON_H
- 
-+#include <stddef.h>
-+
- /** Return an offset into a buffer.
-  *
-  * This is just the addition of an offset to a pointer, except that this
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto_driver_wrappers.h b/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto_driver_wrappers.h
+diff --color -ruN a/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto_driver_wrappers.h b/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto_driver_wrappers.h
 --- a/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto_driver_wrappers.h	2025-10-15 11:10:22
 +++ b/mbedtls-4.0.0/tf-psa-crypto/core/psa_crypto_driver_wrappers.h	2026-02-26 21:32:41
 @@ -196,6 +196,22 @@
@@ -293,7 +262,7 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
  
              /* Fell through, meaning no accelerator supports this operation */
              return( psa_import_key_into_slot( attributes,
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/include/mbedtls/private/ecp.h b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/include/mbedtls/private/ecp.h
+diff --color -ruN a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/include/mbedtls/private/ecp.h b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/include/mbedtls/private/ecp.h
 --- a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/include/mbedtls/private/ecp.h	2025-10-01 17:29:27
 +++ b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/include/mbedtls/private/ecp.h	2026-02-26 21:13:09
 @@ -110,6 +110,7 @@
@@ -304,7 +273,7 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
  } mbedtls_ecp_group_id;
  
  #if defined(MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS)
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/oid.c b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/oid.c
+diff --color -ruN a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/oid.c b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/oid.c
 --- a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/oid.c	2025-10-01 17:29:27
 +++ b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/oid.c	2026-02-26 21:13:09
 @@ -248,6 +248,12 @@
@@ -320,7 +289,7 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
      {
          NULL_OID_DESCRIPTOR,
          MBEDTLS_ECP_DP_NONE,
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_ecc.c b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_ecc.c
+diff --color -ruN a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_ecc.c b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_ecc.c
 --- a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_ecc.c	2025-10-01 17:21:30
 +++ b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_ecc.c	2026-02-26 21:28:35
 @@ -45,9 +45,13 @@
@@ -337,7 +306,7 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
      } else {
          psa_set_key_algorithm(&attributes,
                                MBEDTLS_PK_ALG_ECDSA(PSA_ALG_ANY_HASH));
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_internal.h b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_internal.h
+diff --color -ruN a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_internal.h b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_internal.h
 --- a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_internal.h	2025-10-01 17:21:30
 +++ b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/pk_internal.h	2026-02-26 21:13:09
 @@ -78,7 +78,8 @@
@@ -350,7 +319,7 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
  
  static inline int mbedtls_pk_is_rfc8410(const mbedtls_pk_context *pk)
  {
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_crypto_ecp.c b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_crypto_ecp.c
+diff --color -ruN a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_crypto_ecp.c b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_crypto_ecp.c
 --- a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_crypto_ecp.c	2025-10-01 17:21:30
 +++ b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_crypto_ecp.c	2026-02-26 21:30:17
 @@ -74,6 +74,16 @@
@@ -370,7 +339,7 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
          case PSA_ECC_FAMILY_SECP_K1:
              switch (*bits) {
                  case 192:
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_util.c b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_util.c
+diff --color -ruN a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_util.c b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_util.c
 --- a/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_util.c	2025-10-01 17:21:30
 +++ b/mbedtls-4.0.0/tf-psa-crypto/drivers/builtin/src/psa_util.c	2026-02-26 21:33:17
 @@ -228,6 +228,11 @@
@@ -401,7 +370,7 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
  #endif
              }
              break;
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/tf-psa-crypto/include/mbedtls/pk.h b/mbedtls-4.0.0/tf-psa-crypto/include/mbedtls/pk.h
+diff --color -ruN a/mbedtls-4.0.0/tf-psa-crypto/include/mbedtls/pk.h b/mbedtls-4.0.0/tf-psa-crypto/include/mbedtls/pk.h
 --- a/mbedtls-4.0.0/tf-psa-crypto/include/mbedtls/pk.h	2025-10-01 17:29:27
 +++ b/mbedtls-4.0.0/tf-psa-crypto/include/mbedtls/pk.h	2026-02-26 21:13:09
 @@ -55,6 +55,7 @@
@@ -412,7 +381,7 @@ diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpag
  } mbedtls_pk_sigalg_t;
  
  /**
-diff --color -ruN --exclude=.DS_Store --exclude=*.doxyfile --exclude=doc_mainpage.h a/mbedtls-4.0.0/tf-psa-crypto/include/psa/crypto_config.h b/mbedtls-4.0.0/tf-psa-crypto/include/psa/crypto_config.h
+diff --color -ruN a/mbedtls-4.0.0/tf-psa-crypto/include/psa/crypto_config.h b/mbedtls-4.0.0/tf-psa-crypto/include/psa/crypto_config.h
 --- a/mbedtls-4.0.0/tf-psa-crypto/include/psa/crypto_config.h	2025-10-01 17:29:27
 +++ b/mbedtls-4.0.0/tf-psa-crypto/include/psa/crypto_config.h	2026-02-26 21:13:09
 @@ -98,6 +98,9 @@

@@ -128,7 +128,21 @@ fn ensure_mbedtls_source(workspace_dir: &Path) {
     // Remove the tarball after extraction.
     let _ = std::fs::remove_file(&tarball);
 
-    // Apply our Ed25519 PSA-driver patch.
+    // Apply record-size-limit patch adding the extension for TLS1.2 aswell
+    let patch_file = workspace_dir
+        .join("patches")
+        .join("record-size-limit-tls12.patch");
+    if patch_file.exists() {
+        eprintln!("Applying record-size-limit patch …");
+        apply_patch(&patch_file, workspace_dir);
+    } else {
+        eprintln!(
+            "warning: patch file {} not found — skipping",
+            patch_file.display()
+        );
+    }
+
+    // Apply Ed25519 PSA-driver patch adding ed25519 support for tls1.2
     let patch_file = workspace_dir
         .join("patches")
         .join("ed25519-psa-driver.patch");
