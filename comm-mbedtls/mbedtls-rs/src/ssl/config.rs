@@ -21,6 +21,8 @@ use crate::{
     x509::{PrivateKey, X509Certificate},
 };
 
+const ZERO_TERMINATOR: u8 = 0;
+
 /// Certificate-verification mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SslVerifyMode {
@@ -52,19 +54,15 @@ impl SslVerifyMode {
 pub enum MaxFragLen {
     /// Do not use the max-fragment-length extension (default).
     None,
-    /// 512 bytes.
     Len512,
-    /// 1024 bytes.
     Len1024,
-    /// 2048 bytes.
     Len2048,
-    /// 4096 bytes.
     Len4096,
 }
 
 impl MaxFragLen {
     fn to_raw(self) -> u8 {
-        // these constants are between 0 and 3 as defined in the RFC
+        // these constants are between 0 and 4 as defined in the RFC
         // so the cast is fine
         #[allow(clippy::cast_possible_truncation)]
         match self {
@@ -115,6 +113,7 @@ pub struct SslConfigBuilder {
     ciphersuites: Option<Vec<i32>>,
     groups: Option<Vec<u16>>,
     sig_algs: Option<Vec<u16>>,
+    is_built: bool,
 }
 
 impl SslConfigBuilder {
@@ -170,6 +169,7 @@ impl SslConfigBuilder {
                 ciphersuites: None,
                 groups: None,
                 sig_algs: None,
+                is_built: false,
             })
         }
     }
@@ -255,7 +255,7 @@ impl SslConfigBuilder {
     #[must_use]
     pub fn ciphersuites(mut self, ciphersuites: &[i32]) -> Self {
         let mut cs: Vec<i32> = ciphersuites.to_vec();
-        cs.push(0); // null-terminated
+        cs.push(i32::from(ZERO_TERMINATOR));
         unsafe {
             ffi::mbedtls_ssl_conf_ciphersuites(&raw mut self.inner, cs.as_ptr());
         }
@@ -284,7 +284,7 @@ impl SslConfigBuilder {
     #[must_use]
     pub fn groups(mut self, groups: &[u16]) -> Self {
         let mut g: Vec<u16> = groups.to_vec();
-        g.push(0); // null-terminated
+        g.push(u16::from(ZERO_TERMINATOR));
         unsafe {
             ffi::mbedtls_ssl_conf_groups(&raw mut self.inner, g.as_ptr());
         }
@@ -306,7 +306,7 @@ impl SslConfigBuilder {
         let mut sa: Vec<u16> = sig_algs.to_vec();
         // MBEDTLS_TLS1_3_SIG_NONE is 0 so the cast is safe
         #[allow(clippy::cast_possible_truncation)]
-        sa.push(ffi::MBEDTLS_TLS1_3_SIG_NONE as u16); // terminator
+        sa.push(ffi::MBEDTLS_TLS1_3_SIG_NONE as u16); // add the expected zero terminator
         unsafe {
             ffi::mbedtls_ssl_conf_sig_algs(&raw mut self.inner, sa.as_ptr());
         }
@@ -359,17 +359,18 @@ impl SslConfigBuilder {
 
     /// Freeze the configuration and return a shareable `Arc<SslConfig>`.
     #[must_use]
-    pub fn build(self) -> Arc<SslConfig> {
+    pub fn build(mut self) -> Arc<SslConfig> {
+        self.is_built = true;
         Arc::new(SslConfig {
-            inner: self.inner,
-            _ca_chain: self.ca_chain,
-            _own_cert: self.own_cert,
-            _own_key: self.own_key,
-            _alpn_cstrings: self.alpn_cstrings,
-            _alpn_ptrs: self.alpn_ptrs,
-            _ciphersuites: self.ciphersuites,
-            _groups: self.groups,
-            _sig_algs: self.sig_algs,
+            inner: std::mem::take(&mut self.inner),
+            _ca_chain: std::mem::take(&mut self.ca_chain),
+            _own_cert: std::mem::take(&mut self.own_cert),
+            _own_key: std::mem::take(&mut self.own_key),
+            _alpn_cstrings: std::mem::take(&mut self.alpn_cstrings),
+            _alpn_ptrs: std::mem::take(&mut self.alpn_ptrs),
+            _ciphersuites: std::mem::take(&mut self.ciphersuites),
+            _groups: std::mem::take(&mut self.groups),
+            _sig_algs: std::mem::take(&mut self.sig_algs),
         })
     }
 }
@@ -400,6 +401,16 @@ impl SslConfig {
 impl Drop for SslConfig {
     fn drop(&mut self) {
         unsafe { ffi::mbedtls_ssl_config_free(&raw mut self.inner) }
+    }
+}
+
+impl Drop for SslConfigBuilder {
+    fn drop(&mut self) {
+        // drop only if the config wasnt built, otherwise ownership was transferred to SslConfig
+        // and it will be dropped there
+        if !self.is_built {
+            unsafe { ffi::mbedtls_ssl_config_free(&raw mut self.inner) }
+        }
     }
 }
 
