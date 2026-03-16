@@ -30,7 +30,6 @@ cc = "1"
 cmake = "0.1"
 sha256 = "1.6.0"
 patch = "0.7.0"
-
-[target.'cfg(windows)'.build-dependencies]
-# use reqwest for fetching on windows systems. default for other platforms is curl
-reqwest = { workspace = true, features = ["blocking"] }
+ureq = "3.2.0"
+tar = "0.4"
+bzip2 = "0.6.1"

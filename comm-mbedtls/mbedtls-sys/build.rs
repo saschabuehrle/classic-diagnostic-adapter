@@ -13,7 +13,6 @@
 use std::{
     env,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 // in case mbedtls source is not found in $(pwd)/mbedtls-4.0.0 the build script will
@@ -29,25 +28,24 @@ const TARBALL_SHA: &str = "2f3a47f7b3a541ddef450e4867eeecb7ce2ef7776093f3a11d6d4
 
 /// Download a URL to `dest` using curl.
 fn download(url: &str, dest: &Path) {
-    #[cfg(windows)]
-    {
-        let mut res = reqwest::blocking::get(url).expect("Failed to execute reqwest");
-        assert_eq!(res.status(), reqwest::StatusCode::OK);
-        let mut out = std::fs::File::create(dest).expect("Failed to create file for download");
-        res.copy_to(&mut out)
-            .expect("Failed to write downloaded file.");
-    }
-    #[cfg(not(windows))]
-    {
-        let status = Command::new("curl")
-            .arg("-L")
-            .arg("-o")
-            .arg(dest)
-            .arg(url)
-            .status()
-            .expect("failed to run curl");
-        assert!(status.success(), "curl failed to download file");
-    }
+    use std::io::Write;
+    let mut res = ureq::get(url)
+        .call()
+        .expect("Failed to execute ureq request");
+    assert_eq!(
+        res.status(),
+        200,
+        "Failed to download file: HTTP {}",
+        res.status()
+    );
+    let mut out = std::fs::File::create(dest).expect("Failed to create file for download");
+    let data = res
+        .body_mut()
+        .read_to_vec()
+        .expect("Failed to read response body");
+    out.write_all(&data)
+        .expect("Failed to write downloaded file.");
+
     let digest =
         sha256::try_digest(dest).expect("failed to compute SHA-256 digest of downloaded file");
     assert_eq!(digest, TARBALL_SHA, "SHA-256 mismatch for downloaded file");
@@ -55,14 +53,31 @@ fn download(url: &str, dest: &Path) {
 
 /// Extract a `.tar.bz2` archive into `dest_dir`.
 fn extract_tar_bz2(archive: &Path, dest_dir: &Path) {
-    let status = Command::new("tar")
-        .arg("xjf")
-        .arg(archive)
-        .arg("-C")
-        .arg(dest_dir)
-        .status()
-        .expect("failed to run tar");
-    assert!(status.success(), "tar extraction failed");
+    let file = std::fs::File::open(archive).expect("Failed to open archive for extraction");
+    let decomp = bzip2::read::BzDecoder::new(file);
+    let mut archive = tar::Archive::new(decomp);
+
+    std::fs::create_dir_all(dest_dir)
+        .expect("Failed to create destination directory for archive extraction");
+
+    for file in archive
+        .entries()
+        .expect("Failed to read entries in tar file")
+    {
+        let mut file = file.expect("Failed to read entry in tar file");
+        let path = file
+            .path()
+            .expect("Failed to get path of entry in tar file");
+        let dest_path = dest_dir.join(path);
+        if let Some(parent) = dest_path.parent()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent)
+                .expect("Failed to create parent directory for extracted file");
+        }
+        file.unpack(dest_path)
+            .expect("Failed to unpack entry in tar file");
+    }
 }
 
 /// Apply a unified diff with `patch -p1`.
