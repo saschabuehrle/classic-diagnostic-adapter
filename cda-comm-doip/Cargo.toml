@@ -45,8 +45,6 @@ futures = { workspace = true }
 # logging & tracing
 tracing = { workspace = true }
 
-libc = { workspace = true }
-
 mbedtls-rs = { workspace = true, optional = true }
 
 [features]

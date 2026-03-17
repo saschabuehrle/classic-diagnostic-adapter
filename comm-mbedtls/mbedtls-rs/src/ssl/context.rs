@@ -129,9 +129,7 @@ impl<S: Read + Write> SslStream<S> {
                 ))
             })?;
             let ret = unsafe { ffi::mbedtls_ssl_set_hostname(&raw mut ssl.ssl, c_host.as_ptr()) };
-            if ret != 0 {
-                return Err(HandshakeError::Failure(MbedtlsError::from_raw(ret).into()));
-            }
+            mbedtls_result(ret).map_err(|e| HandshakeError::Failure(e.into()))?;
         }
         ssl.complete_handshake()
     }
@@ -166,16 +164,18 @@ impl<S: Read + Write> SslStream<S> {
             ffi::mbedtls_ssl_init(&raw mut ssl);
 
             let ret = ffi::mbedtls_ssl_setup(&raw mut ssl, config.as_ptr());
-            if ret != 0 {
+            mbedtls_result(ret).map_err(|e| {
                 ffi::mbedtls_ssl_free(&raw mut ssl);
-                return Err(HandshakeError::Failure(MbedtlsError::from_raw(ret).into()));
-            }
+                HandshakeError::Failure(e.into())
+            })?;
 
             let bio = Box::pin(BioContext {
                 stream,
                 last_error: None,
             });
 
+            // need to cast away the const modifier and change to c_void,
+            // as the c api takes a non const void pointer.
             let bio_ptr: *mut c_void = (&raw const *bio).cast_mut().cast::<c_void>();
 
             ffi::mbedtls_ssl_set_bio(
@@ -210,11 +210,7 @@ impl<S: Read + Write> SslStream<S> {
 
     fn do_handshake(&mut self) -> Result<(), MbedtlsError> {
         let ret = unsafe { ffi::mbedtls_ssl_handshake(&raw mut self.ssl) };
-        if ret == 0 {
-            Ok(())
-        } else {
-            Err(MbedtlsError::from_raw(ret))
-        }
+        mbedtls_result(ret)
     }
 
     fn take_bio_error(&mut self) -> Option<io::Error> {
@@ -288,11 +284,7 @@ impl<S: Read + Write> SslStream<S> {
     ///   error on `mbedtls_ssl_close_notify`
     pub fn shutdown(&mut self) -> Result<(), MbedtlsError> {
         let ret = unsafe { ffi::mbedtls_ssl_close_notify(&raw mut self.ssl) };
-        if ret == 0 {
-            Ok(())
-        } else {
-            Err(MbedtlsError::from_raw(ret))
-        }
+        mbedtls_result(ret)
     }
 }
 
@@ -300,7 +292,7 @@ impl<S: Read + Write> Read for SslStream<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let ret = unsafe { ffi::mbedtls_ssl_read(&raw mut self.ssl, buf.as_mut_ptr(), buf.len()) };
         match ret {
-            #[allow(clippy::cast_sign_loss)] // ret is checked if it is not negative
+            #[allow(clippy::cast_sign_loss)] // ret is checked if it is positive
             n if n > 0 => Ok(n as usize),
             0 => Ok(0), // EOF / peer closed
             n => {
@@ -407,5 +399,15 @@ impl<S: Read + Write> MidHandshakeSslStream<S> {
     #[must_use]
     pub fn get_ref(&self) -> &S {
         self.0.get_ref()
+    }
+}
+
+/// Turns mbedtls return code into a `Result<(), MbedtlsError`
+/// # Errors
+/// `MbedtlsError` if `code != 0`
+fn mbedtls_result(code: i32) -> Result<(), MbedtlsError> {
+    match code {
+        0 => Ok(()),
+        err => Err(MbedtlsError::from_raw(err)),
     }
 }

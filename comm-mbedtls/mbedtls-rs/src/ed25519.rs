@@ -18,6 +18,12 @@
 
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 
+const ED25519_PUB_KEY_LEN: usize = 32;
+const ED25519_SIG_LEN: usize = 64;
+
+const VERIFY_FAIL: i32 = -1;
+const VERIFY_SUCCESS: i32 = 0;
+
 /// Verify an Ed25519 signature.
 ///
 /// # Safety
@@ -38,42 +44,42 @@ pub unsafe extern "C" fn rust_ed25519_verify(
     sig_len: usize,
 ) -> i32 {
     if pub_key.is_null() || sig.is_null() {
-        return -1;
+        return VERIFY_FAIL;
     }
-    if pub_key_len != 32 || sig_len != 64 {
-        return -1;
+    if pub_key_len != ED25519_PUB_KEY_LEN || sig_len != ED25519_SIG_LEN || msg.is_null() {
+        return VERIFY_FAIL;
     }
 
     // SAFETY: caller guarantees valid pointers and lengths.
     let pub_key_bytes: &[u8; 32] =
-        match unsafe { core::slice::from_raw_parts(pub_key, 32) }.try_into() {
-            Ok(b) => b,
-            Err(_) => return -1,
+        if let Ok(b) = unsafe { core::slice::from_raw_parts(pub_key, 32) }.try_into() {
+            b
+        } else {
+            tracing::error!("ed25519 verify failed: unable to read public key");
+            return VERIFY_FAIL;
         };
 
-    let sig_bytes: &[u8; 64] = match unsafe { core::slice::from_raw_parts(sig, 64) }.try_into() {
-        Ok(b) => b,
-        Err(_) => return -1,
-    };
+    let sig_bytes: &[u8; 64] =
+        if let Ok(b) = unsafe { core::slice::from_raw_parts(sig, 64) }.try_into() {
+            b
+        } else {
+            tracing::error!("ed25519 verify failed: unable to read signature");
+            return VERIFY_FAIL;
+        };
 
-    let message = if msg.is_null() {
-        if msg_len != 0 {
-            return -1;
-        }
-        &[] as &[u8]
-    } else {
-        unsafe { core::slice::from_raw_parts(msg, msg_len) }
-    };
-
+    let message = unsafe { core::slice::from_raw_parts(msg, msg_len) };
     let Ok(verifying_key) = VerifyingKey::from_bytes(pub_key_bytes) else {
-        return -1;
+        return VERIFY_FAIL;
     };
 
     let signature = Signature::from_bytes(sig_bytes);
 
     match verifying_key.verify(message, &signature) {
-        Ok(()) => 0,
-        Err(_) => -1,
+        Ok(()) => VERIFY_SUCCESS,
+        Err(e) => {
+            tracing::error!("ed25519 verify failed: {e}");
+            VERIFY_FAIL
+        }
     }
 }
 

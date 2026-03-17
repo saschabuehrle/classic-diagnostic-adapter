@@ -20,18 +20,6 @@ use doip_definitions::{
 #[cfg(all(feature = "mbedtls", not(feature = "openssl")))]
 use mbedtls_rs::{
     async_stream::TlsStream,
-    ffi::{
-        MBEDTLS_SSL_EMPTY_RENEGOTIATION_INFO, MBEDTLS_SSL_IANA_TLS_GROUP_BP256R1,
-        MBEDTLS_SSL_IANA_TLS_GROUP_BP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_BP512R1,
-        MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1, MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
-        MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1, MBEDTLS_SSL_IANA_TLS_GROUP_X448,
-        MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_TLS_ECDHE_ECDSA_WITH_NULL_SHA,
-        MBEDTLS_TLS1_3_SIG_ECDSA_SECP256R1_SHA256, MBEDTLS_TLS1_3_SIG_ECDSA_SECP384R1_SHA384,
-        MBEDTLS_TLS1_3_SIG_ECDSA_SECP521R1_SHA512, MBEDTLS_TLS1_3_SIG_ECDSA_SHA1,
-        MBEDTLS_TLS1_3_SIG_ED25519, MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA1,
-        MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA256, MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA384,
-        MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA512,
-    },
     ssl::{SslConfigBuilder, SslVerifyMode, TlsVersion},
 };
 #[cfg(feature = "openssl")]
@@ -48,56 +36,75 @@ use crate::{
     socket::{DoIPConfig, DoIPConnection, DoIPConnectionReadHalf, DoIPConnectionWriteHalf},
 };
 
-#[cfg(feature = "openssl")]
-const ENABLED_SSL_CIPHERS: [&str; 4] = [
-    "ECDHE-RSA-AES128-GCM-SHA256",
-    "ECDHE-ECDSA-AES128-SHA256",
-    "ECDHE-ECDSA-NULL-SHA",
-    "TLS_FALLBACK_SCSV",
-];
+/// This module contains the (currently) static TLS configuration for the CDA
+///
+/// In the future this should be configurable via configurationfile instead.
+mod tlsconfig {
+    #[cfg(all(feature = "mbedtls", not(feature = "openssl")))]
+    use mbedtls_rs::ffi::{
+        MBEDTLS_SSL_EMPTY_RENEGOTIATION_INFO, MBEDTLS_SSL_IANA_TLS_GROUP_BP256R1,
+        MBEDTLS_SSL_IANA_TLS_GROUP_BP384R1, MBEDTLS_SSL_IANA_TLS_GROUP_BP512R1,
+        MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1, MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1,
+        MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1, MBEDTLS_SSL_IANA_TLS_GROUP_X448,
+        MBEDTLS_SSL_IANA_TLS_GROUP_X25519, MBEDTLS_TLS_ECDHE_ECDSA_WITH_NULL_SHA,
+        MBEDTLS_TLS1_3_SIG_ECDSA_SECP256R1_SHA256, MBEDTLS_TLS1_3_SIG_ECDSA_SECP384R1_SHA384,
+        MBEDTLS_TLS1_3_SIG_ECDSA_SECP521R1_SHA512, MBEDTLS_TLS1_3_SIG_ECDSA_SHA1,
+        MBEDTLS_TLS1_3_SIG_ED25519, MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA1,
+        MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA256, MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA384,
+        MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA512,
+    };
 
-#[cfg(all(feature = "mbedtls", not(feature = "openssl")))]
-const MBEDTLS_SSL_CIPHERSUITES: [i32; 2] = [
-    MBEDTLS_TLS_ECDHE_ECDSA_WITH_NULL_SHA as i32,
-    MBEDTLS_SSL_EMPTY_RENEGOTIATION_INFO as i32,
-];
+    #[cfg(feature = "openssl")]
+    pub const ENABLED_SSL_CIPHERS: [&str; 4] = [
+        "ECDHE-RSA-AES128-GCM-SHA256",
+        "ECDHE-ECDSA-AES128-SHA256",
+        "ECDHE-ECDSA-NULL-SHA",
+        "TLS_FALLBACK_SCSV",
+    ];
 
-#[cfg(feature = "openssl")]
-const ELIPTIC_CURVE_GROUPS: [&str; 8] = [
-    "x25519",
-    "secp256r1",
-    "secp384r1",
-    "x448",
-    "secp521r1",
-    "brainpoolP256r1",
-    "brainpoolP384r1",
-    "brainpoolP512r1",
-];
+    #[cfg(all(feature = "mbedtls", not(feature = "openssl")))]
+    pub const MBEDTLS_SSL_CIPHERSUITES: [i32; 2] = [
+        MBEDTLS_TLS_ECDHE_ECDSA_WITH_NULL_SHA as i32,
+        MBEDTLS_SSL_EMPTY_RENEGOTIATION_INFO as i32,
+    ];
 
-#[cfg(all(feature = "mbedtls", not(feature = "openssl")))]
-const MBEDTLS_CURVE_GROUPS: [u16; 8] = [
-    MBEDTLS_SSL_IANA_TLS_GROUP_X25519 as u16,
-    MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1 as u16,
-    MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1 as u16,
-    MBEDTLS_SSL_IANA_TLS_GROUP_X448 as u16,
-    MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1 as u16,
-    MBEDTLS_SSL_IANA_TLS_GROUP_BP256R1 as u16,
-    MBEDTLS_SSL_IANA_TLS_GROUP_BP384R1 as u16,
-    MBEDTLS_SSL_IANA_TLS_GROUP_BP512R1 as u16,
-];
+    #[cfg(feature = "openssl")]
+    pub const ELIPTIC_CURVE_GROUPS: [&str; 8] = [
+        "x25519",
+        "secp256r1",
+        "secp384r1",
+        "x448",
+        "secp521r1",
+        "brainpoolP256r1",
+        "brainpoolP384r1",
+        "brainpoolP512r1",
+    ];
 
-#[cfg(all(feature = "mbedtls", not(feature = "openssl")))]
-const MBEDTLS_SIGNATURE_ALGORITHMS: [u16; 9] = [
-    MBEDTLS_TLS1_3_SIG_ECDSA_SECP521R1_SHA512 as u16,
-    MBEDTLS_TLS1_3_SIG_ECDSA_SECP384R1_SHA384 as u16,
-    MBEDTLS_TLS1_3_SIG_ECDSA_SECP256R1_SHA256 as u16,
-    MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA512 as u16,
-    MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA384 as u16,
-    MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA256 as u16,
-    MBEDTLS_TLS1_3_SIG_ECDSA_SHA1 as u16,
-    MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA1 as u16,
-    MBEDTLS_TLS1_3_SIG_ED25519 as u16,
-];
+    #[cfg(all(feature = "mbedtls", not(feature = "openssl")))]
+    pub const MBEDTLS_CURVE_GROUPS: [u16; 8] = [
+        MBEDTLS_SSL_IANA_TLS_GROUP_X25519 as u16,
+        MBEDTLS_SSL_IANA_TLS_GROUP_SECP256R1 as u16,
+        MBEDTLS_SSL_IANA_TLS_GROUP_SECP384R1 as u16,
+        MBEDTLS_SSL_IANA_TLS_GROUP_X448 as u16,
+        MBEDTLS_SSL_IANA_TLS_GROUP_SECP521R1 as u16,
+        MBEDTLS_SSL_IANA_TLS_GROUP_BP256R1 as u16,
+        MBEDTLS_SSL_IANA_TLS_GROUP_BP384R1 as u16,
+        MBEDTLS_SSL_IANA_TLS_GROUP_BP512R1 as u16,
+    ];
+
+    #[cfg(all(feature = "mbedtls", not(feature = "openssl")))]
+    pub const MBEDTLS_SIGNATURE_ALGORITHMS: [u16; 9] = [
+        MBEDTLS_TLS1_3_SIG_ECDSA_SECP521R1_SHA512 as u16,
+        MBEDTLS_TLS1_3_SIG_ECDSA_SECP384R1_SHA384 as u16,
+        MBEDTLS_TLS1_3_SIG_ECDSA_SECP256R1_SHA256 as u16,
+        MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA512 as u16,
+        MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA384 as u16,
+        MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA256 as u16,
+        MBEDTLS_TLS1_3_SIG_ECDSA_SHA1 as u16,
+        MBEDTLS_TLS1_3_SIG_RSA_PKCS1_SHA1 as u16,
+        MBEDTLS_TLS1_3_SIG_ED25519 as u16,
+    ];
+}
 
 #[derive(Clone)]
 pub(crate) struct ConnectionConfig {
@@ -491,9 +498,9 @@ async fn create_tls_stream(
         .max_tls_version(TlsVersion::Tls12)
         .min_tls_version(TlsVersion::Tls12)
         .verify_mode(SslVerifyMode::None)
-        .ciphersuites(MBEDTLS_SSL_CIPHERSUITES.as_slice())
-        .groups(MBEDTLS_CURVE_GROUPS.as_slice())
-        .sig_algs(MBEDTLS_SIGNATURE_ALGORITHMS.as_slice())
+        .ciphersuites(tlsconfig::MBEDTLS_SSL_CIPHERSUITES.as_slice())
+        .groups(tlsconfig::MBEDTLS_CURVE_GROUPS.as_slice())
+        .sig_algs(tlsconfig::MBEDTLS_SIGNATURE_ALGORITHMS.as_slice())
         .build();
 
     let ssl = TlsStream::connect(config, stream, None)
@@ -518,7 +525,7 @@ async fn create_tls_stream(
     })?;
 
     builder
-        .set_cipher_list(&ENABLED_SSL_CIPHERS.join(":"))
+        .set_cipher_list(&tlsconfig::ENABLED_SSL_CIPHERS.join(":"))
         .map_err(|e| {
             ConnectionError::ConnectionFailed(format!("Failed to set cipher list: {e:?}"))
         })?;
@@ -537,7 +544,7 @@ async fn create_tls_stream(
         })?;
 
     builder
-        .set_groups_list(&ELIPTIC_CURVE_GROUPS.join(":"))
+        .set_groups_list(&tlsconfig::ELIPTIC_CURVE_GROUPS.join(":"))
         .map_err(|e| {
             ConnectionError::ConnectionFailed(format!("Failed to set elliptic curve groups: {e:?}"))
         })?;

@@ -24,6 +24,12 @@ pub struct MbedtlsError {
 
 impl MbedtlsError {
     /// Create from a raw mbedtls error code (always negative).
+    ///
+    /// For non release builds this includes a check if the code is negative
+    /// as expected. This is just a helper for noticing if something changes
+    /// within mbedtls unexpectedly. As the code internally is also an i32
+    /// a positive error code will just cause irregularities when displaying
+    /// the error but not break anything.
     #[must_use]
     pub fn from_raw(code: i32) -> Self {
         debug_assert!(code < 0, "mbedtls errors are negative");

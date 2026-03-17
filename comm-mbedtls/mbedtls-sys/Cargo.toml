@@ -28,8 +28,11 @@ doctest = false
 bindgen = "0.72"
 cc = "1"
 cmake = "0.1"
+diffy = "0.4"
 sha256 = "1.6.0"
-patch = "0.7.0"
 ureq = "3.2.0"
 tar = "0.4"
 bzip2 = "0.6.1"
+
+# compile time format
+const_format = { workspace = true }

@@ -48,7 +48,18 @@ diff --color -ruN a/mbedtls-4.0.0/library/ssl_misc.h b/mbedtls-4.0.0/library/ssl
 diff --color -ruN a/mbedtls-4.0.0/library/ssl_tls12_client.c b/mbedtls-4.0.0/library/ssl_tls12_client.c
 --- a/mbedtls-4.0.0/library/ssl_tls12_client.c	2025-10-14 18:14:11
 +++ b/mbedtls-4.0.0/library/ssl_tls12_client.c	2026-02-26 21:30:29
-@@ -1995,7 +1995,65 @@
+@@ -43,6 +43,10 @@
+ #include "mbedtls/platform_util.h"
+ #endif
+ 
++#if defined(PSA_WANT_ECC_TWISTED_EDWARDS_255)
++#include "ed25519_extract.h"
++#endif
++
+ #if defined(MBEDTLS_SSL_RENEGOTIATION)
+ MBEDTLS_CHECK_RETURN_CRITICAL
+ static int ssl_write_renegotiation_ext(mbedtls_ssl_context *ssl,
+@@ -1995,7 +1995,72 @@
              if (ret != 0) {
                  return ret;
              }
@@ -59,14 +70,34 @@ diff --color -ruN a/mbedtls-4.0.0/library/ssl_tls12_client.c b/mbedtls-4.0.0/lib
 +            /* PureEdDSA: sign the raw ServerKeyExchange params
 +             * (no pre-hashing). Build the message that was signed:
 +             *   client_random || server_random || params */
-+            unsigned char ed_msg[32 + 32 + 16384];
-+            size_t ed_msg_len = 32 + 32 + params_len;
++            if (params_len > MBEDTLS_SSL_IN_CONTENT_LEN) {
++                MBEDTLS_SSL_DEBUG_MSG(1, ("Ed25519: params exceed max content length %u",
++                    (unsigned) params_len));
++                return MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE;
++            }
++
++            const size_t ed_msg_len = 32 + 32 + params_len;
++            unsigned char *ed_msg = mbedtls_calloc(1, ed_msg_len);
++            if (ed_msg == NULL) {
++                MBEDTLS_SSL_DEBUG_MSG(1, ("Ed25519: failed to allocate buffer for ed_msg."));
++                return MBEDTLS_ERR_SSL_ALLOC_FAILED;
++            }
 +            memcpy(ed_msg, ssl->handshake->randbytes, 64);
 +            memcpy(ed_msg + 64, params, params_len);
 +
 +            /* Retrieve the raw 32-byte public key from peer cert */
-+            unsigned char pubkey_raw[32];
-+            size_t pubkey_raw_len = 0;
++            unsigned char pubkey_raw[ED25519_RAW_PUBKEY_LEN];
++            mbedtls_pk_context *ppk = peer_pk;
++            ret = ed25519_extract_raw_pubkey(
++                peer_pk->pub_raw, peer_pk->pub_raw_len, pubkey_raw);
++
++            if (ret != 0) {
++                MBEDTLS_SSL_DEBUG_MSG(1, ("Ed25519: pubkey extraction failed"));
++                mbedtls_free(ed_msg);
++                return MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE;
++            }
++
++            /* Import key temporarily so psa_verify_message can find it */
 +            psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
 +            psa_set_key_type(&attr,
 +                PSA_KEY_TYPE_ECC_PUBLIC_KEY(PSA_ECC_FAMILY_TWISTED_EDWARDS));
@@ -74,24 +105,9 @@ diff --color -ruN a/mbedtls-4.0.0/library/ssl_tls12_client.c b/mbedtls-4.0.0/lib
 +            psa_set_key_algorithm(&attr, PSA_ALG_PURE_EDDSA);
 +            psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_VERIFY_MESSAGE);
 +
-+            mbedtls_pk_context *ppk = peer_pk;
-+            if (ppk->pub_raw_len == 32) {
-+                memcpy(pubkey_raw, ppk->pub_raw, 32);
-+                pubkey_raw_len = 32;
-+            } else if (ppk->pub_raw_len == 44) {
-+                /* DER-wrapped: 12-byte header + 32-byte key */
-+                memcpy(pubkey_raw, ppk->pub_raw + 12, 32);
-+                pubkey_raw_len = 32;
-+            } else {
-+                MBEDTLS_SSL_DEBUG_MSG(1, ("Ed25519 pubkey: unexpected length %u",
-+                    (unsigned) ppk->pub_raw_len));
-+                return MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE;
-+            }
-+
-+            /* Import temporarily so psa_verify_message can find the key. */
 +            psa_key_id_t tmp_key = PSA_KEY_ID_NULL;
 +            psa_status_t psa_ret;
-+            psa_ret = psa_import_key(&attr, pubkey_raw, pubkey_raw_len,
++            psa_ret = psa_import_key(&attr, pubkey_raw, ED25519_RAW_PUBKEY_LEN,
 +                                     &tmp_key);
 +            if (psa_ret != PSA_SUCCESS) {
 +                MBEDTLS_SSL_DEBUG_MSG(1, ("Ed25519: psa_import_key failed: %d",
@@ -101,6 +117,8 @@ diff --color -ruN a/mbedtls-4.0.0/library/ssl_tls12_client.c b/mbedtls-4.0.0/lib
 +            psa_ret = psa_verify_message(tmp_key, PSA_ALG_PURE_EDDSA,
 +                                         ed_msg, ed_msg_len, p, sig_len);
 +            psa_destroy_key(tmp_key);
++            mbedtls_free(ed_msg);
++
 +            if (psa_ret != PSA_SUCCESS) {
 +                MBEDTLS_SSL_DEBUG_MSG(1, ("Ed25519 verify failed: %d",
 +                    (int) psa_ret));
@@ -129,7 +147,18 @@ diff --color -ruN a/mbedtls-4.0.0/library/ssl_tls12_client.c b/mbedtls-4.0.0/lib
 diff --color -ruN a/mbedtls-4.0.0/library/x509_crt.c b/mbedtls-4.0.0/library/x509_crt.c
 --- a/mbedtls-4.0.0/library/x509_crt.c	2025-10-14 18:14:11
 +++ b/mbedtls-4.0.0/library/x509_crt.c	2026-02-26 21:13:09
-@@ -2110,6 +2110,43 @@
+@@ -70,6 +70,10 @@
+ #endif /* !_WIN32 || EFIX64 || EFI32 */
+ #endif
+ 
++#if defined(PSA_WANT_ECC_TWISTED_EDWARDS_255)
++#include "ed25519_extract.h"
++#endif
++
+ /*
+  * Item in a verification chain: cert and flags for it
+  */
+@@ -2110,6 +2114,38 @@
      psa_algorithm_t hash_alg = mbedtls_md_psa_alg_from_type(child->sig_md);
      psa_status_t status = PSA_ERROR_CORRUPTION_DETECTED;
  
@@ -137,16 +166,10 @@ diff --color -ruN a/mbedtls-4.0.0/library/x509_crt.c b/mbedtls-4.0.0/library/x50
 +    /* PureEdDSA (Ed25519): signature covers the raw TBS data,
 +     * no pre-hashing. Use psa_verify_message directly. */
 +    if (child->sig_pk == MBEDTLS_PK_SIGALG_EDDSA) {
-+        unsigned char pubkey_raw[32];
-+        size_t pubkey_raw_len = 0;
-+        mbedtls_pk_context *ppk = &parent->pk;
-+        if (ppk->pub_raw_len == 32) {
-+            memcpy(pubkey_raw, ppk->pub_raw, 32);
-+            pubkey_raw_len = 32;
-+        } else if (ppk->pub_raw_len == 44) {
-+            memcpy(pubkey_raw, ppk->pub_raw + 12, 32);
-+            pubkey_raw_len = 32;
-+        } else {
++        unsigned char pubkey_raw[ED25519_RAW_PUBKEY_LEN];
++        int pk_ret = ed25519_extract_raw_pubkey(
++            parent->pk.pub_raw, parent->pk.pub_raw_len, pubkey_raw);
++        if (pk_ret != 0) {
 +            return MBEDTLS_ERR_PK_FEATURE_UNAVAILABLE;
 +        }
 +
@@ -158,7 +181,8 @@ diff --color -ruN a/mbedtls-4.0.0/library/x509_crt.c b/mbedtls-4.0.0/library/x50
 +        psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_VERIFY_MESSAGE);
 +
 +        psa_key_id_t tmp_key = PSA_KEY_ID_NULL;
-+        status = psa_import_key(&attr, pubkey_raw, pubkey_raw_len, &tmp_key);
++        status = psa_import_key(&attr, pubkey_raw, ED25519_RAW_PUBKEY_LEN,
++            &tmp_key);
 +        if (status != PSA_SUCCESS) {
 +            return MBEDTLS_ERR_PK_FEATURE_UNAVAILABLE;
 +        }
@@ -173,6 +197,21 @@ diff --color -ruN a/mbedtls-4.0.0/library/x509_crt.c b/mbedtls-4.0.0/library/x50
      status = psa_hash_compute(hash_alg,
                                child->tbs.p,
                                child->tbs.len,
+diff --color -ruN a/mbedtls-4.0.0/include/mbedtls/oid.h b/mbedtls-4.0.0/include/mbedtls/oid.h
+--- a/mbedtls-4.0.0/include/mbedtls/oid.h	2025-10-14 18:14:11.795374200 +0200
++++ b/mbedtls-4.0.0/include/mbedtls/oid.h	2026-03-17 09:15:19.332939221 +0100
+@@ -265,6 +265,11 @@
+  *   ecdsa-with-SHA2(3) 4 } */
+ #define MBEDTLS_OID_ECDSA_SHA512            MBEDTLS_OID_ANSI_X9_62_SIG_SHA2 "\x04"
+ 
++/* ed25519 OBJECT IDENTIFIER ::= {
++ *   iso(1) identified-organization(3) thawte(101) 112
++ * } */
++#define MBEDTLS_OID_ED25519                 MBEDTLS_OID_THAWTE "\0x70"
++
+ #if defined(MBEDTLS_X509_USE_C)
+ /**
+  * \brief           Translate an ASN.1 OID into its numeric representation
 diff --color -ruN a/mbedtls-4.0.0/library/x509_oid.c b/mbedtls-4.0.0/library/x509_oid.c
 --- a/mbedtls-4.0.0/library/x509_oid.c	2025-10-14 18:14:11
 +++ b/mbedtls-4.0.0/library/x509_oid.c	2026-02-26 21:13:09
@@ -182,7 +221,7 @@ diff --color -ruN a/mbedtls-4.0.0/library/x509_oid.c b/mbedtls-4.0.0/library/x50
  #endif /* MBEDTLS_RSA_C */
 +#if defined(PSA_WANT_ECC_TWISTED_EDWARDS_255)
 +    {
-+        OID_DESCRIPTOR(MBEDTLS_OID_THAWTE "\x70", "Ed25519", "Ed25519"),
++        OID_DESCRIPTOR(MBEDTLS_OID_ED25519, "Ed25519", "Ed25519"),
 +        MBEDTLS_MD_NONE,     MBEDTLS_PK_SIGALG_EDDSA,
 +    },
 +#endif /* PSA_WANT_ECC_TWISTED_EDWARDS_255 */

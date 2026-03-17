@@ -66,8 +66,6 @@ struct MemBio {
     incoming: Vec<u8>,
     incoming_cursor: usize,
     outgoing: Vec<u8>,
-    /// Tracks whether mbedtls wanted to read but `incoming` was empty.
-    read_blocked: bool,
 }
 
 impl MemBio {
@@ -76,7 +74,6 @@ impl MemBio {
             incoming: Vec::with_capacity(16 * 1024),
             incoming_cursor: 0,
             outgoing: Vec::with_capacity(16 * 1024),
-            read_blocked: false,
         }
     }
 
@@ -136,7 +133,6 @@ unsafe extern "C" fn membio_recv(ctx: *mut c_void, buf: *mut c_uchar, len: usize
     let bio = unsafe { &mut *ctx.cast::<MemBio>() };
     let n = bio.read_incoming(unsafe { std::slice::from_raw_parts_mut(buf, len) });
     if n == 0 {
-        bio.read_blocked = true;
         ffi::MBEDTLS_ERR_SSL_WANT_READ as c_int
     } else {
         c_int::try_from(n).unwrap_or(ffi::MBEDTLS_ERR_SSL_INTERNAL_ERROR as c_int)
@@ -149,8 +145,7 @@ pub struct TlsStream<S> {
     bio: Pin<Box<MemBio>>,
     inner: S,
     _config: Arc<SslConfig>,
-    /// Whether the TLS handshake has completed.
-    handshake_done: bool,
+    handshake_completed: bool,
 }
 
 // Safety: S: Send ⇒ TlsStream<S>: Send.
@@ -235,7 +230,7 @@ where
                 bio,
                 inner,
                 _config: config,
-                handshake_done: false,
+                handshake_completed: false,
             })
         }
     }
@@ -244,27 +239,27 @@ where
     async fn async_handshake(&mut self) -> io::Result<()> {
         use tokio::io::AsyncReadExt;
 
-        // Due to the internal read buffer this feature allocates it is put in `Box::pin`
-        // to put it on the heap
+        // Due to the internal read buffer size that is allocated by this future exceeding the
+        // recommended maximum feature size that are safe to put on stack, the feature is
+        // wrapped in Box::pin to put it on the heap.
         // (see https://rust-lang.github.io/rust-clippy/master/index.html#large_futures)
         Box::pin(async {
             loop {
-                // Reset the blocked flag.
-                self.bio_mut().read_blocked = false;
-
                 let ret = unsafe { ffi::mbedtls_ssl_handshake(&raw mut self.ssl) };
 
                 // Flush any outgoing ciphertext first.
                 self.flush_outgoing().await?;
 
                 if ret == 0 {
-                    self.handshake_done = true;
+                    self.handshake_completed = true;
                     return Ok(());
                 }
 
                 let err = MbedtlsError::from_raw(ret);
                 if err.is_want_read() {
                     // Need more data from the network.
+                    // The buffer allocation is the reason we are putting the future on the heap
+                    // (see the comment above)
                     let mut buf = [0u8; ffi::MBEDTLS_SSL_IN_CONTENT_LEN as usize];
                     let n = self.inner.read(&mut buf).await?;
                     if n == 0 {
@@ -340,6 +335,37 @@ where
             Err(MbedtlsError::from_raw(ret).into())
         }
     }
+
+    /// Check if the `bio` has any pending outgoing data.
+    /// If yes try to write the data.
+    ///
+    /// # Errors
+    /// `io::Error` in case the `inner.poll_write` returned an error.
+    fn check_write_flush<T>(&mut self, cx: &mut Context<'_>) -> Option<Poll<io::Result<T>>> {
+        let bio = self.bio_mut();
+        if !bio.has_outgoing() {
+            return None;
+        }
+
+        let data = self.bio_mut().take_outgoing();
+        let mut offset = 0;
+        while offset < data.len() {
+            let inner = Pin::new(&mut self.inner);
+            #[allow(clippy::indexing_slicing)] // checked by loop condition
+            match inner.poll_write(cx, &data[offset..]) {
+                Poll::Ready(Ok(n)) => offset = offset.saturating_add(n),
+                Poll::Ready(Err(e)) => return Some(Poll::Ready(Err(e))),
+                Poll::Pending => {
+                    // in case of pending store the remainder back in the outgoing buffer for
+                    // the next flush attempt.
+                    #[allow(clippy::indexing_slicing)] // checked by loop condition
+                    self.bio_mut().outgoing.extend_from_slice(&data[offset..]);
+                    return Some(Poll::Pending);
+                }
+            }
+        }
+        None
+    }
 }
 
 impl<S> AsyncRead for TlsStream<S>
@@ -374,26 +400,16 @@ where
         }
 
         // mbedtls decrypt.
-        self.bio_mut().read_blocked = false;
         let out = buf.initialize_unfilled();
         let ret = unsafe { ffi::mbedtls_ssl_read(&raw mut self.ssl, out.as_mut_ptr(), out.len()) };
 
         // Flush any outgoing data produced (e.g. renegotiation, alerts).
-        if self.bio_mut().has_outgoing() {
-            let data = self.bio_mut().take_outgoing();
-            let mut offset = 0;
-            while offset < data.len() {
-                let inner = Pin::new(&mut self.inner);
-                #[allow(clippy::indexing_slicing)] // checked by loop condition
-                match inner.poll_write(cx, &data[offset..]) {
-                    Poll::Ready(Ok(n)) => offset = offset.saturating_add(n),
-                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                    Poll::Pending => {
-                        // in case of pending store the remainder back in the outgoing buffer for
-                        // the next flush attempt.
-                        #[allow(clippy::indexing_slicing)] // checked by loop condition
-                        self.bio_mut().outgoing.extend_from_slice(&data[offset..]);
-                        break;
+        if let Some(poll) = self.check_write_flush::<()>(cx) {
+            match poll {
+                Poll::Pending => (), // pending will be handled in the next flush attempt
+                Poll::Ready(r) => {
+                    if let Err(e) = r {
+                        return Poll::Ready(Err(e)); // propagate error
                     }
                 }
             }
@@ -431,22 +447,8 @@ where
     ) -> Poll<io::Result<usize>> {
         let ret = unsafe { ffi::mbedtls_ssl_write(&raw mut self.ssl, buf.as_ptr(), buf.len()) };
 
-        if self.bio_mut().has_outgoing() {
-            let data = self.bio_mut().take_outgoing();
-            let mut offset = 0;
-            while offset < data.len() {
-                let inner = Pin::new(&mut self.inner);
-                #[allow(clippy::indexing_slicing)] // checked by loop condition
-                match inner.poll_write(cx, &data[offset..]) {
-                    Poll::Ready(Ok(n)) => offset = offset.saturating_add(n),
-                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                    Poll::Pending => {
-                        #[allow(clippy::indexing_slicing)] // checked by loop condition
-                        self.bio_mut().outgoing.extend_from_slice(&data[offset..]);
-                        return Poll::Pending;
-                    }
-                }
-            }
+        if let Some(poll) = self.check_write_flush(cx) {
+            return poll;
         }
 
         match ret {
@@ -465,22 +467,8 @@ where
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.bio_mut().has_outgoing() {
-            let data = self.bio_mut().take_outgoing();
-            let mut offset = 0;
-            while offset < data.len() {
-                let inner = Pin::new(&mut self.inner);
-                #[allow(clippy::indexing_slicing)] // checked by loop condition
-                match inner.poll_write(cx, &data[offset..]) {
-                    Poll::Ready(Ok(n)) => offset = offset.saturating_add(n),
-                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                    Poll::Pending => {
-                        #[allow(clippy::indexing_slicing)] // checked by loop condition
-                        self.bio_mut().outgoing.extend_from_slice(&data[offset..]);
-                        return Poll::Pending;
-                    }
-                }
-            }
+        if let Some(poll) = self.check_write_flush(cx) {
+            return poll;
         }
 
         Pin::new(&mut self.inner).poll_flush(cx)
@@ -490,22 +478,8 @@ where
         let ret = unsafe { ffi::mbedtls_ssl_close_notify(&raw mut self.ssl) };
 
         // Flush the close_notify record.
-        if self.bio_mut().has_outgoing() {
-            let data = self.bio_mut().take_outgoing();
-            let mut offset = 0;
-            while offset < data.len() {
-                let inner = Pin::new(&mut self.inner);
-                #[allow(clippy::indexing_slicing)] // checked by loop condition
-                match inner.poll_write(cx, &data[offset..]) {
-                    Poll::Ready(Ok(n)) => offset = offset.saturating_add(n),
-                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                    Poll::Pending => {
-                        #[allow(clippy::indexing_slicing)] // checked by loop condition
-                        self.bio_mut().outgoing.extend_from_slice(&data[offset..]);
-                        return Poll::Pending;
-                    }
-                }
-            }
+        if let Some(poll) = self.check_write_flush(cx) {
+            return poll;
         }
 
         if ret == 0 || ret == ffi::MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY as c_int {
@@ -530,7 +504,7 @@ impl<S> Drop for TlsStream<S> {
 impl<S: std::fmt::Debug> std::fmt::Debug for TlsStream<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TlsStream")
-            .field("handshake_done", &self.handshake_done)
+            .field("handshake_completed", &self.handshake_completed)
             .finish_non_exhaustive()
     }
 }

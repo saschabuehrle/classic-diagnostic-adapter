@@ -15,169 +15,25 @@ use std::{
     path::{Path, PathBuf},
 };
 
-// in case mbedtls source is not found in $(pwd)/mbedtls-4.0.0 the build script will
-// try to download the release tarball, verify the sha, extract it and patch it.
-
-// todo: to support offline builds the script needs to be able to patch the source without
-// downloading it first! (feature flag or smth for offline build?)
-
 const MBEDTLS_VERSION: &str = "4.0.0";
-const TARBALL_URL: &str =
-    "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-4.0.0/mbedtls-4.0.0.tar.bz2";
+const TARBALL_URL: &str = const_format::formatcp!(
+    "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-{MBEDTLS_VERSION}/mbedtls-{MBEDTLS_VERSION}.tar.bz2"
+);
 const TARBALL_SHA: &str = "2f3a47f7b3a541ddef450e4867eeecb7ce2ef7776093f3a11d6d43ead6bf2827";
 
-/// Download a URL to `dest` using curl.
-fn download(url: &str, dest: &Path) {
-    use std::io::Write;
-    let mut res = ureq::get(url)
-        .call()
-        .expect("Failed to execute ureq request");
-    assert_eq!(
-        res.status(),
-        200,
-        "Failed to download file: HTTP {}",
-        res.status()
-    );
-    let mut out = std::fs::File::create(dest).expect("Failed to create file for download");
-    let data = res
-        .body_mut()
-        .read_to_vec()
-        .expect("Failed to read response body");
-    out.write_all(&data)
-        .expect("Failed to write downloaded file.");
-
-    let digest =
-        sha256::try_digest(dest).expect("failed to compute SHA-256 digest of downloaded file");
-    assert_eq!(digest, TARBALL_SHA, "SHA-256 mismatch for downloaded file");
-}
-
-/// Extract a `.tar.bz2` archive into `dest_dir`.
-fn extract_tar_bz2(archive: &Path, dest_dir: &Path) {
-    let file = std::fs::File::open(archive).expect("Failed to open archive for extraction");
-    let decomp = bzip2::read::BzDecoder::new(file);
-    let mut archive = tar::Archive::new(decomp);
-
-    std::fs::create_dir_all(dest_dir)
-        .expect("Failed to create destination directory for archive extraction");
-
-    for file in archive
-        .entries()
-        .expect("Failed to read entries in tar file")
-    {
-        let mut file = file.expect("Failed to read entry in tar file");
-        let path = file
-            .path()
-            .expect("Failed to get path of entry in tar file");
-        let dest_path = dest_dir.join(path);
-        if let Some(parent) = dest_path.parent()
-            && !parent.exists()
-        {
-            std::fs::create_dir_all(parent)
-                .expect("Failed to create parent directory for extracted file");
-        }
-        file.unpack(dest_path)
-            .expect("Failed to unpack entry in tar file");
-    }
-}
-
-/// Apply a unified diff with `patch -p1`.
-fn apply_patch(patch_file: &Path, work_dir: &Path) {
-    let input = std::fs::read_to_string(patch_file).expect("Failed to read patch file");
-    let patches = patch::Patch::from_multiple(&input).expect("Failed to parse patch file");
-
-    for patch in patches {
-        let in_path = patch.old.path.trim_start_matches("a/");
-        let out_path = patch.new.path.trim_start_matches("b/");
-        let in_file = work_dir.join(in_path);
-        let out_file = work_dir.join(out_path);
-        eprintln!("Patching {in_file:?} and writing to {out_file:?}");
-        let mut out: Vec<&str> = Vec::new();
-        let in_file_content =
-            std::fs::read_to_string(in_file).expect("Failed to read patch input file");
-        let in_lines = in_file_content.lines().collect::<Vec<_>>();
-
-        let mut line_idx = 0;
-        for hunk in patch.hunks {
-            while line_idx < hunk.old_range.start - 1 {
-                out.push(in_lines[line_idx as usize]);
-                line_idx += 1
-            }
-            let patch_start = line_idx;
-            line_idx += hunk.old_range.count;
-            // check if patch has previously been applied. and skip if yes
-            if let Some(patch::Line::Context(s)) = hunk.lines.first() {
-                let in_line = in_lines[patch_start as usize];
-                if in_line != *s {
-                    continue;
-                }
-            }
-            for line in hunk.lines {
-                match line {
-                    patch::Line::Add(s) | patch::Line::Context(s) => out.push(s),
-                    patch::Line::Remove(_) => {}
-                }
-            }
-        }
-        let out_lines = [&out[..], &in_lines[line_idx as usize..]]
-            .concat()
-            .join("\n");
-        std::fs::write(out_file, out_lines).expect("Failed to write patched file");
-    }
-}
-
-/// Ensure `mbedtls-4.0.0/` exists in `workspace_dir`, downloading and
-/// patching it if necessary.
-fn ensure_mbedtls_source(workspace_dir: &Path) {
-    let mbedtls_dir = workspace_dir.join(format!("mbedtls-{MBEDTLS_VERSION}"));
-    if mbedtls_dir.join("CMakeLists.txt").exists() {
-        // Already present — nothing to do.
-        return;
-    }
-
-    eprintln!("mbedtls source not found — downloading {TARBALL_URL} …");
-
-    let tarball = workspace_dir.join(format!("mbedtls-{MBEDTLS_VERSION}.tar.bz2"));
-    download(TARBALL_URL, &tarball);
-    extract_tar_bz2(&tarball, workspace_dir);
-
-    // Remove the tarball after extraction.
-    let _ = std::fs::remove_file(&tarball);
-
-    // Apply record-size-limit patch adding the extension for TLS1.2 aswell
-    let patch_file = workspace_dir
-        .join("patches")
-        .join("record-size-limit-tls12.patch");
-    if patch_file.exists() {
-        eprintln!("Applying record-size-limit patch …");
-        apply_patch(&patch_file, workspace_dir);
-    } else {
-        eprintln!(
-            "warning: patch file {} not found — skipping",
-            patch_file.display()
-        );
-    }
-
-    // Apply Ed25519 PSA-driver patch adding ed25519 support for tls1.2
-    let patch_file = workspace_dir
-        .join("patches")
-        .join("ed25519-psa-driver.patch");
-    if patch_file.exists() {
-        eprintln!("Applying Ed25519 patch …");
-        apply_patch(&patch_file, workspace_dir);
-    } else {
-        eprintln!(
-            "warning: patch file {} not found — skipping",
-            patch_file.display()
-        );
-    }
-
-    assert!(
-        mbedtls_dir.join("CMakeLists.txt").exists(),
-        "mbedtls source tree missing after download+extract"
-    );
-    eprintln!("mbedtls {MBEDTLS_VERSION} ready.");
-}
-
+/// The build script takes care of compiling mbedtls and creating up to date binaries.
+/// It additionally applies the patches for supporting record size limit on TLS 1.2 as well as
+/// support for ED25519 signature algorithms. See `patches/Readme.md` for further information.
+///
+/// If the mbedtls source is not found in $(pwd)/mbedtls-4.0.0 the build script will
+/// try to download the release tarball, verify the sha, extract it and patch it.
+///
+/// The build can be customized with following environment variables
+/// - `BINDGEN_SYSROOT`: provide the path to a sysroot for bindgen. Required when cross-compiling
+///   using a SDK.
+/// - `MBEDTLS_DIR`: provide the path to the mbedtls source code. This avoids fetching the tarball
+///   during build.
+/// - `MBEDTLS_SKIP_PATCH`: skip the tls1.2 record-size-limit and ed25519-psa-driver patches
 fn main() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
@@ -211,6 +67,8 @@ fn main() {
         .cflag("-DMBEDTLS_SSL_NULL_CIPHERSUITES")
         // Enable our Ed25519 PSA accelerator driver.
         .cflag("-DMBEDTLS_ED25519_PSA_DRIVER")
+        // add include dir for ed25519_extract
+        .cflag(format!("-I{}", manifest_dir.join("csrc").display()))
         .build();
 
     for lib in ["lib", "build/library"] {
@@ -296,4 +154,156 @@ fn main() {
     bindings
         .write_to_file(&bindings_out)
         .expect("failed to write bindings.rs");
+}
+
+/// Download a URL to `dest` using curl.
+fn download(url: &str, dest: &Path) {
+    use std::io::Write;
+    let mut res = ureq::get(url)
+        .call()
+        .expect("Failed to execute ureq request");
+    assert_eq!(
+        res.status(),
+        200,
+        "Failed to download file: HTTP {}",
+        res.status()
+    );
+    let mut out = std::fs::File::create(dest).expect("Failed to create file for download");
+    let data = res
+        .body_mut()
+        .read_to_vec()
+        .expect("Failed to read response body");
+    out.write_all(&data)
+        .expect("Failed to write downloaded file.");
+
+    let digest =
+        sha256::try_digest(dest).expect("failed to compute SHA-256 digest of downloaded file");
+    assert_eq!(digest, TARBALL_SHA, "SHA-256 mismatch for downloaded file");
+}
+
+/// Extract a `.tar.bz2` archive into `dest_dir`.
+fn extract_tar_bz2(archive: &Path, dest_dir: &Path) {
+    let file = std::fs::File::open(archive).expect("Failed to open archive for extraction");
+    let decomp = bzip2::read::BzDecoder::new(file);
+    let mut archive = tar::Archive::new(decomp);
+
+    std::fs::create_dir_all(dest_dir)
+        .expect("Failed to create destination directory for archive extraction");
+
+    for file in archive
+        .entries()
+        .expect("Failed to read entries in tar file")
+    {
+        let mut file = file.expect("Failed to read entry in tar file");
+        let path = file
+            .path()
+            .expect("Failed to get path of entry in tar file");
+        let dest_path = dest_dir.join(path);
+        if let Some(parent) = dest_path.parent()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent)
+                .expect("Failed to create parent directory for extracted file");
+        }
+        file.unpack(dest_path)
+            .expect("Failed to unpack entry in tar file");
+    }
+}
+
+/// Apply a unified diff with `patch -p1`.
+fn apply_patch(patch_file: &Path, work_dir: &Path) {
+    let input = std::fs::read_to_string(patch_file).expect("Failed to read patch file");
+    let lines = input.lines();
+    // Split multi file diffs into per-file diff sections
+    // strip the `diff ...` header
+    let mut sections = Vec::new();
+    let mut current_section = Vec::new();
+    for line in lines {
+        if line.starts_with("diff ") {
+            if !current_section.is_empty() {
+                let section = std::mem::take(&mut current_section);
+                sections.push(section);
+            }
+            continue; // skip diff line
+        }
+        current_section.push(line);
+    }
+    if !current_section.is_empty() {
+        sections.push(current_section);
+    }
+
+    for section in sections {
+        let patch_str = section.join("\n") + "\n";
+        let patch = diffy::Patch::from_str(&patch_str)
+            .unwrap_or_else(|e| panic!("Unable to parse section: {e}\nSection:\n{patch_str}"));
+        let file_path = patch
+            .original()
+            .or(patch.modified())
+            .map(|file| file.trim_start_matches("a/").trim_start_matches("b/"))
+            .expect("Patch section contains neither old nor new file.");
+        let path = work_dir.join(file_path);
+        eprintln!("Patching file: {}", path.to_string_lossy());
+        let original_str = if patch.original().is_some() {
+            std::fs::read_to_string(path.clone()).expect("Failed to read file")
+        } else {
+            String::new()
+        };
+        match diffy::apply(&original_str, &patch) {
+            Err(e) => panic!("Failed to apply patch: {e}"),
+            Ok(new_file) => std::fs::write(path, new_file).expect("failed to write patched file."),
+        }
+    }
+}
+
+/// Ensure `mbedtls-4.0.0/` exists in `workspace_dir`, downloading and
+/// patching it if necessary.
+fn ensure_mbedtls_source(workspace_dir: &Path) {
+    let mbedtls_dir = workspace_dir.join(format!("mbedtls-{MBEDTLS_VERSION}"));
+    if mbedtls_dir.join("CMakeLists.txt").exists() {
+        // Already present — nothing to do.
+        return;
+    }
+
+    eprintln!("mbedtls source not found — downloading {TARBALL_URL} …");
+
+    let tarball = workspace_dir.join(format!("mbedtls-{MBEDTLS_VERSION}.tar.bz2"));
+    download(TARBALL_URL, &tarball);
+    extract_tar_bz2(&tarball, workspace_dir);
+
+    // Remove the tarball after extraction.
+    let _ = std::fs::remove_file(&tarball);
+
+    // Apply record-size-limit patch adding the extension for TLS1.2 aswell
+    let patch_file = workspace_dir
+        .join("patches")
+        .join("record-size-limit-tls12.patch");
+    if patch_file.exists() {
+        eprintln!("Applying record-size-limit patch …");
+        apply_patch(&patch_file, workspace_dir);
+    } else {
+        eprintln!(
+            "warning: patch file {} not found — skipping",
+            patch_file.display()
+        );
+    }
+
+    // Apply Ed25519 PSA-driver patch adding ed25519 support for tls1.2
+    let patch_file = workspace_dir
+        .join("patches")
+        .join("ed25519-psa-driver.patch");
+    if patch_file.exists() {
+        eprintln!("Applying Ed25519 patch …");
+        apply_patch(&patch_file, workspace_dir);
+    } else {
+        eprintln!(
+            "warning: patch file {} not found — skipping",
+            patch_file.display()
+        );
+    }
+
+    assert!(
+        mbedtls_dir.join("CMakeLists.txt").exists(),
+        "mbedtls source tree missing after download+extract"
+    );
+    eprintln!("mbedtls {MBEDTLS_VERSION} ready.");
 }

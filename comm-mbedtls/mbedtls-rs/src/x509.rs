@@ -40,8 +40,13 @@ impl X509Certificate {
     /// * `MbedtlsError` with the error code if the underlying mbedtls function
     ///   returns an error, such as if the input is invalid.
     pub fn from_pem(pem: &[u8]) -> Result<Self, MbedtlsError> {
-        let mut crt = Self::new_uninit();
         // mbedtls_x509_crt_parse expects the terminating NUL for PEM
+        if pem.last().is_none_or(|v| *v != 0) {
+            return Err(MbedtlsError::from_raw(
+                mbedtls_sys::MBEDTLS_ERR_SSL_BAD_CONFIG,
+            ));
+        }
+        let mut crt = Self::new_uninit();
         let ret =
             unsafe { ffi::mbedtls_x509_crt_parse(&raw mut crt.inner, pem.as_ptr(), pem.len()) };
         result_from_raw(ret)?;
@@ -126,6 +131,8 @@ pub struct PrivateKey {
     inner: ffi::mbedtls_pk_context,
 }
 
+// Safety: mbedtls_pk_context is a self-contained data structure.
+// It is safe to send across threads once fully initialized.
 unsafe impl Send for PrivateKey {}
 
 impl PrivateKey {
