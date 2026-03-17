@@ -17,7 +17,8 @@ use std::{
 
 const MBEDTLS_VERSION: &str = "4.0.0";
 const TARBALL_URL: &str = const_format::formatcp!(
-    "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-{MBEDTLS_VERSION}/mbedtls-{MBEDTLS_VERSION}.tar.bz2"
+    "https://github.com/Mbed-TLS/mbedtls/releases/download/\
+    mbedtls-{MBEDTLS_VERSION}/mbedtls-{MBEDTLS_VERSION}.tar.bz2"
 );
 const TARBALL_SHA: &str = "2f3a47f7b3a541ddef450e4867eeecb7ce2ef7776093f3a11d6d43ead6bf2827";
 
